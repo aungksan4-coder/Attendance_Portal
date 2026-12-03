@@ -1,7 +1,7 @@
 import streamlit as st
 import pandas as pd
 import io
-import datetime
+import re
 
 # Setup Streamlit layout
 st.set_page_config(page_title="Attendance Auto-Fill Portal", layout="wide")
@@ -15,18 +15,22 @@ st.info("""
 - **8 အောက် ငယ်နေပါက:** Google Sheet တွင် `HL` ဆိုပါက `HL` ဟု ဖြည့်မည်။
 """)
 
-# 1. Hardcoded Google Sheet CSV Export URL
-GS_CSV_URL = "https://docs.google.com/spreadsheets/d/1_G-YC1wUsE0_VMn2YDA9cnyspBqG_5HsFIc0T8g1mCs/export?format=csv&gid=1448030562"
+# 🟢 FIX: Removed '&gid=...' so it ALWAYS fetches whichever tab is currently FIRST (leftmost) in Google Sheets
+GS_CSV_URL = "https://docs.google.com/spreadsheets/d/1_G-YC1wUsE0_VMn2YDA9cnyspBqG_5HsFIc0T8g1mCs/export?format=csv"
 
-# 2. Only Excel File Uploader
+# Only Excel File Uploader
 excel_file = st.file_uploader("Upload your Attendance Excel File (.xlsx)", type=["xlsx", "xls"])
 
 def parse_date_string(date_val):
+    s = str(date_val).strip()
+    # Plain numbers (e.g., '31', '0') should not be parsed as dates
+    if not s or s.replace('.', '', 1).isdigit():
+        return None
     try:
-        return pd.to_datetime(date_val).strftime('%Y-%m-%d')
+        return pd.to_datetime(s).strftime('%Y-%m-%d')
     except:
         try:
-            parts = str(date_val).split('-')
+            parts = s.split('-')
             if len(parts) >= 3:
                 clean_str = '-'.join(parts[:3])
                 return pd.to_datetime(clean_str).strftime('%Y-%m-%d')
@@ -34,25 +38,29 @@ def parse_date_string(date_val):
             pass
     return None
 
+def clean_id(val):
+    s = str(val).strip()
+    if s.lower() in ['nan', 'none', '']:
+        return ''
+    return re.sub(r'\.0$', '', s)
+
 if excel_file is not None:
     try:
-        with st.spinner("Fetching data from Google Sheet..."):
+        with st.spinner("Fetching data from Google Sheet (First Tab)..."):
             df_excel = pd.read_excel(excel_file)
             
-            # Clean columns and add a hidden space at the end to force Excel to treat it as Text
+            # Clean columns and add a hidden space at the end to force Excel to treat date headers as Text
             cleaned_columns = []
             for col in df_excel.columns:
                 if hasattr(col, 'strftime') or '00:00:00' in str(col):
                     clean_date = str(col).split(' ')[0].strip()
-                    cleaned_columns.append(f"{clean_date} ") # Space appended
+                    cleaned_columns.append(f"{clean_date} ")
                 else:
                     cleaned_columns.append(str(col).strip())
                     
             df_excel.columns = cleaned_columns
             df_gs = pd.read_csv(GS_CSV_URL)
             
-        st.success("✅ Data fetched successfully! Processing matching rules...")
-        
         # --- Processing Logic ---
         excel_id_col = df_excel.columns[0]   # Column A (ID)
         excel_name_col = df_excel.columns[1] # Column B (Name)
@@ -60,15 +68,28 @@ if excel_file is not None:
         gs_id_col = df_gs.columns[2]         # Column C (ID)
         gs_name_col = df_gs.columns[3]       # Column D (Name)
         
-        all_cols = list(df_excel.columns)
-        date_start_idx = 5
-        date_end_idx = len(all_cols)
-        if 'Incomplete Working Hours Days' in all_cols:
-            date_end_idx = all_cols.index('Incomplete Working Hours Days')
-            
-        excel_date_cols = all_cols[date_start_idx:date_end_idx]
-        gs_date_cols = df_gs.columns[5:]
+        # 🟢 FIX: Dynamically detect valid date columns instead of hardcoding 'Incomplete Working Hours Days'
+        excel_date_cols = [col for col in df_excel.columns[5:] if parse_date_string(col) is not None]
         
+        # Map Google Sheet date columns: {'YYYY-MM-DD': actual_gs_col_name}
+        gs_date_map = {}
+        for gs_col in df_gs.columns[5:]:
+            gs_date_str = parse_date_string(gs_col)
+            if gs_date_str:
+                gs_date_map[gs_date_str] = gs_col
+
+        # Check matched dates and display status
+        excel_dates_parsed = [parse_date_string(c) for c in excel_date_cols]
+        matched_dates = [d for d in excel_dates_parsed if d in gs_date_map]
+
+        if gs_date_map:
+            gs_dates_sorted = sorted(gs_date_map.keys())
+            st.success(f"✅ Data fetched successfully! Google Sheet (First Tab) Date Range: **{gs_dates_sorted[0]}** မှ **{gs_dates_sorted[-1]}** အထိ ({len(matched_dates)}/{len(excel_date_cols)} ရက် ကိုက်ညီပါသည်)")
+        
+        if not matched_dates:
+            st.warning("⚠️ Excel ထဲက ရက်စွဲများနှင့် Google Sheet ရှေ့ဆုံး Tab ထဲက ရက်စွဲများ မကိုက်ညီပါ။ Google Sheet တွင် လက်ရှိလ Tab ကို ရှေ့ဆုံးသို့ ရွှေ့ထားခြင်း ရှိ/မရှိ ပြန်စစ်ပေးပါ။")
+
+        # Format Excel date columns to object and round decimals
         for col in excel_date_cols:
             df_excel[col] = df_excel[col].apply(
                 lambda x: round(float(x), 1) if pd.notna(x) and isinstance(x, (int, float)) 
@@ -80,10 +101,10 @@ if excel_file is not None:
         gs_dict_by_name = {}
         
         for _, row in df_gs.iterrows():
-            emp_id = str(row[gs_id_col]).strip()
+            emp_id = clean_id(row[gs_id_col])
             name = str(row[gs_name_col]).strip().lower()
             
-            if emp_id and emp_id != 'nan':
+            if emp_id:
                 gs_dict_by_id[emp_id] = row
             if name and name != 'nan':
                 gs_dict_by_name[name] = row
@@ -91,11 +112,11 @@ if excel_file is not None:
         modified_records = []
         
         for idx, row in df_excel.iterrows():
-            emp_id = str(row[excel_id_col]).strip()
+            emp_id = clean_id(row[excel_id_col])
             name = str(row[excel_name_col]).strip().lower()
             
             gs_row = None
-            if emp_id in gs_dict_by_id:
+            if emp_id and emp_id in gs_dict_by_id:
                 gs_row = gs_dict_by_id[emp_id]
             elif name in gs_dict_by_name:
                 gs_row = gs_dict_by_name[name]
@@ -114,15 +135,8 @@ if excel_file is not None:
                             val_f = None
                     
                     if val_f is not None and val_f < 8.0:
-                        matched_gs_col = None
-                        ex_date_str = parse_date_string(ex_col.strip())
-                        
-                        if ex_date_str:
-                            for gs_col in gs_date_cols:
-                                gs_date_str = parse_date_string(gs_col)
-                                if gs_date_str and ex_date_str == gs_date_str:
-                                    matched_gs_col = gs_col
-                                    break
+                        ex_date_str = parse_date_string(ex_col)
+                        matched_gs_col = gs_date_map.get(ex_date_str)
                         
                         if matched_gs_col:
                             gs_val = str(gs_row[matched_gs_col]).strip()
@@ -132,7 +146,6 @@ if excel_file is not None:
                             if val_f == 0.0:
                                 if gs_val in ['D', 'ORC']:
                                     df_excel.at[idx, ex_col] = 'SI'
-                                    # Record တွင် D သို့မဟုတ် ORC မှ SI သို့ပြောင်းသည်ကိုသာ မှတ်မည်
                                     modified_records.append({
                                         'Name': row[excel_name_col], 
                                         'Date': ex_date_str, 
@@ -140,7 +153,6 @@ if excel_file is not None:
                                     })
                                 elif gs_val in ['NF', 'L', 'AB', 'UU', 'HL', 'ML', 'Resign']:
                                     df_excel.at[idx, ex_col] = gs_val
-                                    # 🟢 FIX 13: မှန်ကန်သော 0 အစားထိုးခြင်းများကို Record တွင် မပြတော့ပါ
                             
                             # Rule 2: If value is < 5 and GS is 'NF'
                             elif val_f > 0 and val_f < 5.0 and gs_val == 'NF':
@@ -152,7 +164,7 @@ if excel_file is not None:
                                 })
                                 
                             # Rule 3: If value is < 8 and GS is 'HL'
-                            elif val_f >= 5.0 and val_f < 8.0 and gs_val == 'HL':
+                            elif val_f > 0 and val_f < 8.0 and gs_val == 'HL':
                                 df_excel.at[idx, ex_col] = 'HL'
                                 modified_records.append({
                                     'Name': row[excel_name_col], 
@@ -160,9 +172,9 @@ if excel_file is not None:
                                     'Action': f'Changed {original_val_str} to HL'
                                 })
 
-        # --- Count NF and L ---
-        df_excel['NF Count'] = df_excel.apply(lambda row: (row == 'NF').sum(), axis=1)
-        df_excel['L Count'] = df_excel.apply(lambda row: (row == 'L').sum(), axis=1)
+        # --- Count NF and L (strictly across date columns) ---
+        df_excel['NF Count'] = df_excel[excel_date_cols].apply(lambda row: (row == 'NF').sum(), axis=1)
+        df_excel['L Count'] = df_excel[excel_date_cols].apply(lambda row: (row == 'L').sum(), axis=1)
 
         # --- Add Grand Total Row ---
         total_nf = df_excel['NF Count'].sum()
