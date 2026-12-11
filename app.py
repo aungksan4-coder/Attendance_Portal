@@ -12,10 +12,11 @@ st.info("""
 💡 **Logic Rules:**
 - **0 ဖြစ်နေပါက:** Google Sheet တွင် `D` သို့မဟုတ် `ORC` ဆိုပါက `SI` ဟု ဖြည့်မည်။ (`NF`, `L`, `HL` စသည်ဆိုပါက ၎င်းအတိုင်း ဖြည့်မည်)
 - **5 အောက် ငယ်နေပါက:** Google Sheet တွင် `NF` ဆိုပါက `NF` ဟု ဖြည့်မည်။
+- **7 အောက် ငယ်နေပါက:** Google Sheet တွင် `D` ဆိုပါက `SI` ဟု ဖြည့်မည်။
 - **8 အောက် ငယ်နေပါက:** Google Sheet တွင် `HL` ဆိုပါက `HL` ဟု ဖြည့်မည်။
 """)
 
-# 🟢 FIX: Removed '&gid=...' so it ALWAYS fetches whichever tab is currently FIRST (leftmost) in Google Sheets
+# Always fetches whichever tab is currently FIRST (leftmost) in Google Sheets
 GS_CSV_URL = "https://docs.google.com/spreadsheets/d/1_G-YC1wUsE0_VMn2YDA9cnyspBqG_5HsFIc0T8g1mCs/export?format=csv"
 
 # Only Excel File Uploader
@@ -68,7 +69,7 @@ if excel_file is not None:
         gs_id_col = df_gs.columns[2]         # Column C (ID)
         gs_name_col = df_gs.columns[3]       # Column D (Name)
         
-        # 🟢 FIX: Dynamically detect valid date columns instead of hardcoding 'Incomplete Working Hours Days'
+        # Dynamically detect valid date columns
         excel_date_cols = [col for col in df_excel.columns[5:] if parse_date_string(col) is not None]
         
         # Map Google Sheet date columns: {'YYYY-MM-DD': actual_gs_col_name}
@@ -163,7 +164,16 @@ if excel_file is not None:
                                     'Action': f'Changed {original_val_str} to NF'
                                 })
                                 
-                            # Rule 3: If value is < 8 and GS is 'HL'
+                            # 🟢 Rule 3 (NEW): If value is < 7 and GS is 'D' -> Change to 'SI'
+                            elif val_f > 0 and val_f < 7.0 and gs_val == 'D':
+                                df_excel.at[idx, ex_col] = 'SI'
+                                modified_records.append({
+                                    'Name': row[excel_name_col], 
+                                    'Date': ex_date_str, 
+                                    'Action': f'Changed {original_val_str} to SI'
+                                })
+                                
+                            # Rule 4: If value is < 8 and GS is 'HL'
                             elif val_f > 0 and val_f < 8.0 and gs_val == 'HL':
                                 df_excel.at[idx, ex_col] = 'HL'
                                 modified_records.append({
